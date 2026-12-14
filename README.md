@@ -14,5 +14,4 @@ Add `?at=2026-12-14T18:00` to the address to pretend it is that moment. Tasks an
 Sea level from the Open-Meteo marine model (hourly, free for non-commercial use, CC BY 4.0). It is a model, not an official tide table.
 
 ## Not built yet
-- Hosting (GitHub Pages), needed to use it on a phone.
 - "Message in a bottle" links to drop a task on a friend's beach.
