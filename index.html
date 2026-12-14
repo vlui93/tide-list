@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#123a4d">
+<title>Tide List</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #123a4d; color: #f4efe2; font: 16px/1.4 -apple-system, system-ui, sans-serif; }
+  main { max-width: 480px; margin: 0 auto; min-height: 100dvh; display: flex; flex-direction: column; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+  header { padding: 20px 20px 14px; }
+  h1 { margin: 0; font: 600 15px/1 Georgia, serif; letter-spacing: .08em; opacity: .7; }
+  #status { margin: 10px 0 2px; font: 26px/1.2 Georgia, serif; }
+  #sub { margin: 0; opacity: .75; font-size: 14px; }
+  #beach { position: relative; flex: 1; min-height: 340px; overflow: hidden; background: #e3cc9a radial-gradient(#cdb27c 1px, transparent 1.5px) 0 0 / 14px 14px; }
+  #tasks { list-style: none; margin: 0; padding: 46px 20px 20px; }
+  #tasks li { display: flex; gap: 12px; align-items: center; margin-bottom: 12px; padding: 12px 14px; border-radius: 16px 20px 14px 22px; background: #fffaf0; color: #33291a; box-shadow: 0 3px 0 #b99b63; }
+  #tasks li.w1 { background: #efe6d0; transform: rotate(-.8deg); }
+  #tasks li.w2 { background: #d9dcc4; transform: rotate(1.2deg); }
+  #tasks li.w3 { background: #bfcbb2 radial-gradient(#7f9474 2px, transparent 2.5px) 0 0 / 23px 19px; transform: rotate(-1.8deg); }
+  #tasks span { flex: 1; overflow-wrap: anywhere; }
+  #tasks small { display: block; opacity: .65; font-size: 12px; }
+  #tasks button { width: 36px; height: 36px; flex: none; border-radius: 50%; border: 2px solid #33291a; background: transparent; color: #33291a; font-size: 18px; cursor: pointer; }
+  #empty { padding: 0 24px; color: #6d5830; text-align: center; }
+  #water { position: absolute; left: 0; right: 0; bottom: 0; height: 30px; background: linear-gradient(#4fa3b5, #1b5a75 45%, #123a4d); transition: height 1.6s ease; pointer-events: none; }
+  #water svg { position: absolute; top: -17px; left: 0; width: 200%; height: 18px; fill: #4fa3b5; animation: wave 7s linear infinite; }
+  @keyframes wave { to { transform: translateX(-50%); } }
+  @media (prefers-reduced-motion: reduce) { #water, #water svg { animation: none; transition: none; } }
+  #under { position: absolute; top: 38%; left: 24px; right: 24px; text-align: center; font: italic 18px/1.5 Georgia, serif; }
+  form { display: flex; gap: 8px; padding: 14px 16px 8px; }
+  input { flex: 1; min-width: 0; padding: 12px 14px; border-radius: 12px; border: 0; font: inherit; background: #f4efe2; color: #222; }
+  form button { border: 0; border-radius: 12px; padding: 0 18px; font: inherit; font-weight: 600; background: #e3cc9a; color: #33291a; cursor: pointer; }
+  footer { padding: 4px 18px 14px; font-size: 12px; opacity: .6; display: flex; justify-content: space-between; gap: 10px; }
+  a { color: inherit; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>TIDE LIST · SYDNEY HARBOUR</h1>
+    <p id="status">Looking for the sea…</p>
+    <p id="sub"></p>
+  </header>
+  <section id="beach">
+    <ul id="tasks"></ul>
+    <p id="empty" hidden>Bare sand. Leave something for the sea.</p>
+    <div id="water">
+      <svg viewBox="0 0 800 18" preserveAspectRatio="none" aria-hidden="true"><path d="M0 9Q50 0 100 9T200 9T300 9T400 9T500 9T600 9T700 9T800 9V18H0Z"/></svg>
+      <p id="under" hidden></p>
+    </div>
+  </section>
+  <form id="add">
+    <input id="text" maxlength="120" placeholder="Leave a task on the sand" autocomplete="off" aria-label="New task">
+    <button>Leave it</button>
+  </form>
+  <footer>
+    <span id="shells"></span>
+    <span>Tides: <a href="https://open-meteo.com/">Open-Meteo</a> model. Not for boating.</span>
+  </footer>
+</main>
+<script>
+const API = 'https://marine-api.open-meteo.com/v1/marine?latitude=-33.85&longitude=151.26' +
+  '&hourly=sea_level_height_msl&timeformat=unixtime&past_days=31&forecast_days=7';
+const OPEN = 90 * 60e3, RAMP = 30 * 60e3;   // ticking window either side of low tide, then water rising
+const $ = id => document.getElementById(id);
+const load = (k, fallback) => { try { return JSON.parse(localStorage.getItem(k)) ?? fallback; } catch { return fallback; } };
+const save = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+
+let tasks = load('tide.tasks', []);
+let shells = load('tide.shells', 0);
+let lows = load('tide.lows', []);
+
+// ?at=2026-12-14T18:00 pretends it is that moment, for testing and screen recording
+const at = new URLSearchParams(location.search).get('at');
+const offset = at && !isNaN(Date.parse(at)) ? Date.parse(at) - Date.now() : 0;
+const now = () => Date.now() + offset;
+
+// Hourly heights to low-tide times, fitting a parabola through the three lowest points
+function findLows(times, h) {
+  const out = [];
+  for (let i = 1; i < h.length - 1; i++) {
+    const a = h[i - 1], b = h[i], c = h[i + 1];
+    if (a == null || b == null || c == null || !(b < a && b <= c)) continue;
+    const shift = (a - c) / (2 * (a - 2 * b + c));
+    out.push(Math.round((times[i] + shift * 3600) * 1000));
+  }
+  return out;
+}
+
+// A task weathers once for every low-tide window that opened on it and closed with it still there
+const washes = t => lows.filter(l => l + OPEN > t.added && l + OPEN <= now()).length + (t.kept || 0);
+
+const clock = ms => new Intl.DateTimeFormat('en-AU', { timeZone: 'Australia/Sydney', weekday: 'short', hour: 'numeric', minute: '2-digit' }).format(ms);
+const span = ms => { const m = Math.max(1, Math.round(ms / 60e3)); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
+
+function render() {
+  const t = now();
+  const low = lows.find(l => l + OPEN > t);   // the window we are in, or the next one
+  const open = !!low && t >= low - OPEN;
+
+  let gap = Infinity;
+  for (const l of lows) gap = Math.min(gap, Math.abs(t - l));
+  const cover = Math.min(1, Math.max(0, (gap - OPEN) / RAMP));
+  $('water').style.height = `calc(${cover * 100}% + ${(1 - cover) * 30}px)`;
+
+  if (!low) {
+    $('status').textContent = 'The sea is out of reach';
+    $('sub').textContent = 'No tide data. Connect to the internet and reload.';
+  } else if (open) {
+    $('status').textContent = 'The tide is out';
+    $('sub').textContent = `You have ${span(low + OPEN - t)} before it takes them back.`;
+  } else {
+    $('status').textContent = 'Underwater';
+    $('sub').textContent = `The sand shows in ${span(low - OPEN - t)}, around ${clock(low - OPEN)}.`;
+  }
+
+  const under = $('under');
+  under.hidden = cover < 1;
+  under.textContent = tasks.length === 0 ? 'Nothing down here yet.'
+    : tasks.length === 1 ? 'One thing is down there. It can wait.'
+    : `${tasks.length} things are down there. They can wait.`;
+
+  $('empty').hidden = tasks.length > 0 || !open;
+  $('tasks').replaceChildren(...(open ? tasks : []).map(task => {
+    const n = washes(task);
+    const li = document.createElement('li');
+    li.className = `w${Math.min(n, 3)}`;
+    const label = document.createElement('span');
+    label.textContent = task.text;
+    if (n) {
+      const small = document.createElement('small');
+      small.textContent = n === 1 ? 'washed back up once' : `washed back up ${n} times`;
+      label.append(small);
+    }
+    const done = document.createElement('button');
+    done.textContent = '✓';
+    done.setAttribute('aria-label', `Done: ${task.text}`);
+    done.onclick = () => {
+      tasks = tasks.filter(x => x.id !== task.id);
+      save('tide.tasks', tasks);
+      save('tide.shells', ++shells);
+      render();
+    };
+    li.append(label, done);
+    return li;
+  }));
+
+  $('shells').textContent = shells ? `🐚 ${shells} collected` : '';
+}
+
+$('add').onsubmit = e => {
+  e.preventDefault();
+  const text = $('text').value.trim();
+  if (!text) return;
+  tasks.push({ id: `${Date.now()}-${Math.random()}`, text, added: now() });
+  save('tide.tasks', tasks);
+  $('text').value = '';
+  render();
+};
+
+async function refresh() {
+  try {
+    const res = await fetch(API);
+    if (!res.ok) throw new Error(res.status);
+    const { hourly } = await res.json();
+    const fresh = findLows(hourly.time, hourly.sea_level_height_msl);
+    if (!fresh.length) throw new Error('no tides');
+    // Bank washes from tides about to drop out of the data, so weathering is never lost
+    for (const task of tasks) {
+      const gone = lows.filter(l => l < fresh[0] - 3600e3 && l + OPEN > task.added && l + OPEN <= now()).length;
+      if (gone) task.kept = (task.kept || 0) + gone;
+    }
+    lows = fresh;
+    save('tide.lows', lows);
+    save('tide.tasks', tasks);
+  } catch (err) {
+    console.warn('Tide fetch failed, using saved tides', err);
+  }
+  render();
+}
+
+refresh();
+setInterval(render, 30e3);
+setInterval(refresh, 6 * 3600e3);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+</script>
+</body>
+</html>
